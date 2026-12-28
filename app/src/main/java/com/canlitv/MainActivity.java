@@ -1,6 +1,7 @@
 package com.canlitv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.*;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -11,16 +12,23 @@ import android.view.*;
 import android.widget.*;
 import androidx.recyclerview.widget.*;
 import com.bumptech.glide.Glide;
+import java.io.*;
+import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
-    private String secili = "Tümü";
-    private TextView durum;
+    private String secili = "Tümü", arama = "";
+    private boolean kontrolde = false;
+    private TextView durum, kur;
     private LinearLayout chips;
     private RecyclerView liste;
     private Adapter adapter;
+    private GradientDrawable fon;
+    private SharedPreferences ayar;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable kurGorevi = this::kurCek;
 
     int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -33,17 +41,17 @@ public class MainActivity extends Activity {
 
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        ayar = getSharedPreferences("ayar", MODE_PRIVATE);
         Kanal.hepsi = Kanal.oku(this);
         Kanal.aktif = new ArrayList<>(Kanal.hepsi);
 
         FrameLayout kok = new FrameLayout(this);
-        GradientDrawable fon = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(10, 12, 28), Color.rgb(34, 16, 56), Color.rgb(12, 28, 52)});
+        fon = new GradientDrawable(GradientDrawable.Orientation.TL_BR, Tema.FON[Tema.sec(this)]);
         kok.setBackground(fon);
 
         LinearLayout ana = new LinearLayout(this);
         ana.setOrientation(LinearLayout.VERTICAL);
-        ana.setPadding(dp(40), dp(24), dp(40), dp(8));
+        ana.setPadding(dp(40), dp(20), dp(40), dp(8));
 
         LinearLayout ust = new LinearLayout(this);
         ust.setGravity(Gravity.CENTER_VERTICAL);
@@ -53,7 +61,17 @@ public class MainActivity extends Activity {
         durum = new TextView(this);
         durum.setTextSize(14); durum.setTextColor(Color.argb(170, 255, 255, 255));
         durum.setPadding(dp(20), dp(8), 0, 0);
+        View bosluk = new View(this);
+        kur = new TextView(this);
+        kur.setTextSize(16); kur.setTextColor(Color.WHITE);
+        kur.setText(ayar.getString("kur", ""));
+        kur.setPadding(0, 0, dp(24), 0);
+        TextClock saat = new TextClock(this);
+        saat.setFormat24Hour("HH:mm"); saat.setFormat12Hour("HH:mm");
+        saat.setTextSize(30); saat.setTextColor(Color.WHITE); saat.setTypeface(Typeface.DEFAULT_BOLD);
         ust.addView(baslik); ust.addView(durum);
+        ust.addView(bosluk, new LinearLayout.LayoutParams(0, 1, 1f));
+        ust.addView(kur); ust.addView(saat);
         ana.addView(ust);
 
         chips = new LinearLayout(this);
@@ -74,21 +92,57 @@ public class MainActivity extends Activity {
         setContentView(kok);
 
         kontrolEt();
+        kurCek();
+
+        // Son izlenen kanaldan devam
+        String son = ayar.getString("son", null);
+        if (b == null && son != null) {
+            for (int i = 0; i < Kanal.aktif.size(); i++) {
+                if (Kanal.aktif.get(i).url.equals(son)) {
+                    startActivity(new Intent(this, PlayerActivity.class).putExtra("sira", i));
+                    break;
+                }
+            }
+        }
     }
 
-    // Çalışmayan kanalları bulur ve gizler; sonuç 12 saat hatırlanır.
+    protected void onDestroy() { super.onDestroy(); ui.removeCallbacks(kurGorevi); }
+
+    protected void onResume() { super.onResume(); adapter.notifyDataSetChanged(); }
+
+    // ---------- Dolar / Euro ----------
+    private void kurCek() {
+        new Thread(() -> {
+            try {
+                HttpURLConnection h = (HttpURLConnection) new URL("https://open.er-api.com/v6/latest/USD").openConnection();
+                h.setConnectTimeout(8000); h.setReadTimeout(8000);
+                BufferedReader r = new BufferedReader(new InputStreamReader(h.getInputStream()));
+                StringBuilder sb = new StringBuilder(); String s;
+                while ((s = r.readLine()) != null) sb.append(s);
+                JSONObject j = new JSONObject(sb.toString()).getJSONObject("rates");
+                double t = j.getDouble("TRY"), e = j.getDouble("EUR");
+                final String m = String.format(new Locale("tr"), "USD %.2f  •  EUR %.2f", t, t / e);
+                ayar.edit().putString("kur", m).apply();
+                ui.post(() -> kur.setText(m));
+            } catch (Exception e) { /* eski değer kalır */ }
+        }).start();
+        ui.postDelayed(kurGorevi, 30 * 60 * 1000L);
+    }
+
+    // ---------- Çalışmayan kanalları ele ----------
     private void kontrolEt() {
         SharedPreferences sp = getSharedPreferences("kontrol", MODE_PRIVATE);
         if (System.currentTimeMillis() - sp.getLong("t", 0) < 12L * 3600 * 1000) {
             Set<String> ok = sp.getStringSet("ok", new HashSet<>());
             if (!ok.isEmpty()) { uygula(ok); return; }
         }
-        durum.setText("Kanallar kontrol ediliyor…");
+        kontrolde = true;
         yenile();
         final Set<String> ok = Collections.synchronizedSet(new HashSet<String>());
         final ExecutorService havuz = Executors.newFixedThreadPool(8);
-        final CountDownLatch bitti = new CountDownLatch(Kanal.hepsi.size());
-        for (final Kanal k : Kanal.hepsi) {
+        final List<Kanal> hedef = new ArrayList<>(Kanal.hepsi);
+        final CountDownLatch bitti = new CountDownLatch(hedef.size());
+        for (final Kanal k : hedef) {
             havuz.execute(() -> {
                 if (Kanal.calisiyor(k.url)) ok.add(k.url);
                 bitti.countDown();
@@ -103,37 +157,110 @@ public class MainActivity extends Activity {
     }
 
     private void uygula(Set<String> ok) {
+        kontrolde = false;
         List<Kanal> yeni = new ArrayList<>();
         for (Kanal k : Kanal.hepsi) if (ok.contains(k.url)) yeni.add(k);
         Kanal.aktif = yeni.isEmpty() ? new ArrayList<>(Kanal.hepsi) : yeni;
-        durum.setText(Kanal.aktif.size() + " kanal hazır");
         yenile();
     }
 
+    // ---------- Arayüz ----------
+    private Set<String> favoriler() { return new HashSet<>(ayar.getStringSet("fav", new HashSet<String>())); }
+
+    private TextView dugme(String t, final boolean vurgulu, View.OnClickListener o) {
+        final TextView c = new TextView(this);
+        final int vurgu = Tema.VURGU[Tema.sec(this)];
+        c.setText(t); c.setTextSize(16); c.setTextColor(Color.WHITE);
+        c.setPadding(dp(22), dp(9), dp(22), dp(9));
+        c.setFocusable(true);
+        c.setBackground(kutu(vurgulu ? vurgu : Color.argb(60, 255, 255, 255), 24, 0));
+        c.setOnFocusChangeListener((v, f) -> {
+            v.animate().scaleX(f ? 1.1f : 1f).scaleY(f ? 1.1f : 1f).setDuration(140).start();
+            c.setBackground(kutu(vurgulu ? vurgu : Color.argb(f ? 110 : 60, 255, 255, 255), 24, f ? Color.WHITE : 0));
+        });
+        c.setOnClickListener(o);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.setMargins(0, dp(4), dp(12), dp(4));
+        chips.addView(c, p);
+        return c;
+    }
+
     private void yenile() {
+        fon.setColors(Tema.FON[Tema.sec(this)]);
         chips.removeAllViews();
         List<String> gruplar = new ArrayList<>();
         gruplar.add("Tümü");
+        if (!favoriler().isEmpty()) gruplar.add("Favoriler");
         for (Kanal k : Kanal.aktif) if (!gruplar.contains(k.grup)) gruplar.add(k.grup);
         if (!gruplar.contains(secili)) secili = "Tümü";
         for (final String g : gruplar) {
-            final TextView c = new TextView(this);
-            c.setText(g); c.setTextSize(16); c.setTextColor(Color.WHITE);
-            c.setPadding(dp(22), dp(9), dp(22), dp(9));
-            c.setFocusable(true);
-            c.setBackground(kutu(g.equals(secili) ? Color.rgb(200, 40, 70) : Color.argb(60, 255, 255, 255), 24, 0));
-            c.setOnFocusChangeListener((v, f) -> {
-                v.animate().scaleX(f ? 1.1f : 1f).scaleY(f ? 1.1f : 1f).setDuration(140).start();
-                c.setBackground(kutu(g.equals(secili) ? Color.rgb(200, 40, 70) : Color.argb(f ? 110 : 60, 255, 255, 255), 24, f ? Color.WHITE : 0));
-            });
-            c.setOnClickListener(v -> { secili = g; yenile(); });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
-            p.setMargins(0, dp(4), dp(12), dp(4));
-            chips.addView(c, p);
+            dugme(g, g.equals(secili), v -> { secili = g; yenile(); });
         }
+        dugme("Ara", false, v -> aramaAc());
+        dugme("Tema: " + Tema.AD[Tema.sec(this)], false, v -> { Tema.kaydet(this, (Tema.sec(this) + 1) % Tema.AD.length); yenile(); });
+        dugme("Liste Ekle", false, v -> listeAc());
         adapter.filtrele();
         liste.setAlpha(0f);
         liste.animate().alpha(1f).setDuration(260).start();
+    }
+
+    private void durumGuncelle() {
+        if (kontrolde) durum.setText("Kanallar kontrol ediliyor…");
+        else durum.setText(adapter.gor.size() + " kanal" + (arama.isEmpty() ? "" : "  •  \"" + arama + "\""));
+    }
+
+    private void aramaAc() {
+        final EditText e = new EditText(this);
+        e.setText(arama); e.setSingleLine(true); e.setHint("Kanal adı");
+        new AlertDialog.Builder(this).setTitle("Kanal ara").setView(e)
+                .setPositiveButton("Ara", (d, w) -> { arama = e.getText().toString().trim(); secili = "Tümü"; yenile(); })
+                .setNeutralButton("Temizle", (d, w) -> { arama = ""; yenile(); })
+                .setNegativeButton("İptal", null).show();
+    }
+
+    private void listeAc() {
+        final EditText e = new EditText(this);
+        e.setSingleLine(true); e.setHint("https://.../liste.m3u");
+        e.setText(ayar.getString("liste_url", ""));
+        new AlertDialog.Builder(this).setTitle("Kendi M3U liste adresin").setView(e)
+                .setPositiveButton("Ekle", (d, w) -> listeIndir(e.getText().toString().trim()))
+                .setNeutralButton("Varsayılan liste", (d, w) -> {
+                    new File(getFilesDir(), "ozel.m3u").delete();
+                    ayar.edit().remove("liste_url").apply();
+                    listeYenile();
+                })
+                .setNegativeButton("İptal", null).show();
+    }
+
+    private void listeIndir(final String adres) {
+        if (!adres.startsWith("http")) { Toast.makeText(this, "Adres http ile başlamalı", Toast.LENGTH_LONG).show(); return; }
+        Toast.makeText(this, "Liste indiriliyor…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                HttpURLConnection h = (HttpURLConnection) new URL(adres).openConnection();
+                h.setConnectTimeout(10000); h.setReadTimeout(15000);
+                h.setRequestProperty("User-Agent", "Mozilla/5.0");
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                try (InputStream in = h.getInputStream()) {
+                    byte[] buf = new byte[8192]; int n;
+                    while ((n = in.read(buf)) > 0) { bo.write(buf, 0, n); if (bo.size() > 8_000_000) throw new IOException("Çok büyük"); }
+                }
+                if (!bo.toString("UTF-8").contains("#EXTM3U")) throw new IOException("Geçersiz liste");
+                try (FileOutputStream fo = new FileOutputStream(new File(getFilesDir(), "ozel.m3u"))) { fo.write(bo.toByteArray()); }
+                ayar.edit().putString("liste_url", adres).apply();
+                ui.post(this::listeYenile);
+            } catch (Exception ex) {
+                ui.post(() -> Toast.makeText(this, "Liste indirilemedi", Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void listeYenile() {
+        getSharedPreferences("kontrol", MODE_PRIVATE).edit().clear().apply();
+        Kanal.hepsi = Kanal.oku(this);
+        Kanal.aktif = new ArrayList<>(Kanal.hepsi);
+        secili = "Tümü";
+        kontrolEt();
     }
 
     class Adapter extends RecyclerView.Adapter<Adapter.VH> {
@@ -141,8 +268,15 @@ public class MainActivity extends Activity {
 
         void filtrele() {
             gor = new ArrayList<>();
-            for (Kanal k : Kanal.aktif) if (secili.equals("Tümü") || k.grup.equals(secili)) gor.add(k);
+            Set<String> fav = favoriler();
+            Locale tr = new Locale("tr");
+            String q = arama.toLowerCase(tr);
+            for (Kanal k : Kanal.aktif) {
+                boolean grupOk = secili.equals("Tümü") || (secili.equals("Favoriler") ? fav.contains(k.url) : k.grup.equals(secili));
+                if (grupOk && (q.isEmpty() || k.ad.toLowerCase(tr).contains(q))) gor.add(k);
+            }
             notifyDataSetChanged();
+            durumGuncelle();
         }
 
         class VH extends RecyclerView.ViewHolder {
@@ -180,7 +314,7 @@ public class MainActivity extends Activity {
 
         public void onBindViewHolder(VH h, int pos) {
             final Kanal k = gor.get(pos);
-            h.ad.setText(k.ad);
+            h.ad.setText((favoriler().contains(k.url) ? "★ " : "") + k.ad);
             if (k.logo.isEmpty()) h.logo.setImageDrawable(null);
             else Glide.with(MainActivity.this).load(k.logo).fitCenter().into(h.logo);
             h.itemView.setAlpha(0f);
@@ -190,6 +324,15 @@ public class MainActivity extends Activity {
             h.itemView.setOnClickListener(v -> {
                 Kanal.aktif = new ArrayList<>(gor);
                 startActivity(new Intent(MainActivity.this, PlayerActivity.class).putExtra("sira", h.getBindingAdapterPosition()));
+            });
+            h.itemView.setOnLongClickListener(v -> {
+                Set<String> fav = favoriler();
+                boolean eklendi = fav.add(k.url);
+                if (!eklendi) fav.remove(k.url);
+                ayar.edit().putStringSet("fav", fav).apply();
+                Toast.makeText(MainActivity.this, eklendi ? "Favorilere eklendi" : "Favorilerden çıkarıldı", Toast.LENGTH_SHORT).show();
+                if (secili.equals("Favoriler") || fav.size() <= 1) yenile(); else notifyItemChanged(h.getBindingAdapterPosition());
+                return true;
             });
         }
 

@@ -14,9 +14,17 @@ class Kanal {
     static List<Kanal> aktif = new ArrayList<>();
 
     static List<Kanal> oku(Context c) {
+        File f = new File(c.getFilesDir(), "ozel.m3u");
+        try (InputStream in = f.exists() ? new FileInputStream(f) : c.getAssets().open("kanallar.m3u")) {
+            return ayristir(in);
+        } catch (IOException e) { android.util.Log.e("CanliTV", "Liste okunamadi", e); }
+        return new ArrayList<>();
+    }
+
+    static List<Kanal> ayristir(InputStream girdi) {
         List<Kanal> liste = new ArrayList<>();
         Pattern pg = Pattern.compile("group-title=\"([^\"]*)\""), pl = Pattern.compile("tvg-logo=\"([^\"]*)\"");
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getAssets().open("kanallar.m3u"), "UTF-8"))) {
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(girdi, "UTF-8"))) {
             String s, ad = null, grup = "Genel", logo = "";
             while ((s = r.readLine()) != null) {
                 s = s.trim();

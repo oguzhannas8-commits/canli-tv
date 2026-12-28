@@ -19,6 +19,10 @@ public class PlayerActivity extends Activity {
     private LinearLayout bilgi;
     private TextView no, ad, mesaj;
     private ProgressBar bekle;
+    private int deneme = 0, uykuSira = 0;
+    private static final int[] UYKU = {0, 30, 60, 90};
+    private final Runnable uyku = this::finishAffinity;
+    private final Runnable tekrar = () -> { if (oynatici != null) { oynatici.prepare(); oynatici.play(); } };
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Runnable gizle = () -> bilgi.animate().alpha(0f).translationY(60).setDuration(350).start();
 
@@ -63,9 +67,16 @@ public class PlayerActivity extends Activity {
         oynatici.addListener(new Player.Listener() {
             public void onPlaybackStateChanged(int s) {
                 bekle.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
-                if (s == Player.STATE_READY) mesaj.setVisibility(View.GONE);
+                if (s == Player.STATE_READY) { mesaj.setVisibility(View.GONE); deneme = 0; }
             }
             public void onPlayerError(PlaybackException e) {
+                if (deneme < 3) {
+                    deneme++;
+                    mesaj.setText("Yeniden bağlanılıyor… (" + deneme + "/3)");
+                    mesaj.setVisibility(View.VISIBLE);
+                    h.postDelayed(tekrar, 2000);
+                    return;
+                }
                 bekle.setVisibility(View.GONE);
                 mesaj.setText("Bu kanal şu an açılmıyor\nYukarı / aşağı ile başka kanala geçebilirsin");
                 mesaj.setVisibility(View.VISIBLE);
@@ -78,6 +89,9 @@ public class PlayerActivity extends Activity {
     private void ac() {
         Kanal k = kanallar.get(sira);
         mesaj.setVisibility(View.GONE);
+        deneme = 0;
+        h.removeCallbacks(tekrar);
+        getSharedPreferences("ayar", MODE_PRIVATE).edit().putString("son", k.url).apply();
         oynatici.setMediaItem(MediaItem.fromUri(k.url));
         oynatici.prepare();
         oynatici.play();
@@ -93,6 +107,15 @@ public class PlayerActivity extends Activity {
         int t = e.getKeyCode();
         boolean yukari = t == KeyEvent.KEYCODE_DPAD_UP || t == KeyEvent.KEYCODE_CHANNEL_UP;
         boolean asagi = t == KeyEvent.KEYCODE_DPAD_DOWN || t == KeyEvent.KEYCODE_CHANNEL_DOWN;
+        if (t == KeyEvent.KEYCODE_MENU) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                uykuSira = (uykuSira + 1) % UYKU.length;
+                h.removeCallbacks(uyku);
+                if (UYKU[uykuSira] > 0) h.postDelayed(uyku, UYKU[uykuSira] * 60000L);
+                Toast.makeText(this, UYKU[uykuSira] == 0 ? "Uyku zamanlayıcı kapalı" : UYKU[uykuSira] + " dakika sonra kapanacak", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
         if (yukari || asagi || t == KeyEvent.KEYCODE_DPAD_CENTER || t == KeyEvent.KEYCODE_ENTER) {
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 if (yukari || asagi) sira = (sira + (yukari ? 1 : -1) + kanallar.size()) % kanallar.size();
@@ -103,9 +126,12 @@ public class PlayerActivity extends Activity {
         return super.dispatchKeyEvent(e);
     }
 
+    protected void onDestroy() { super.onDestroy(); h.removeCallbacks(uyku); }
+
     protected void onStop() {
         super.onStop();
         h.removeCallbacks(gizle);
+        h.removeCallbacks(tekrar);
         oynatici.release();
     }
 }
