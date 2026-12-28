@@ -1,10 +1,11 @@
 package com.canlitv;
 
 import android.app.Activity;
-import android.os.Bundle;
-import android.view.KeyEvent;
-import android.view.WindowManager;
-import android.widget.Toast;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
 import androidx.media3.common.*;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
@@ -15,23 +16,59 @@ public class PlayerActivity extends Activity {
     private PlayerView ekran;
     private List<Kanal> kanallar;
     private int sira;
+    private LinearLayout bilgi;
+    private TextView no, ad, mesaj;
+    private ProgressBar bekle;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private final Runnable gizle = () -> bilgi.animate().alpha(0f).translationY(60).setDuration(350).start();
 
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        kanallar = Kanal.aktif;
+        sira = getIntent().getIntExtra("sira", 0);
+
+        FrameLayout kok = new FrameLayout(this);
+        kok.setBackgroundColor(Color.BLACK);
         ekran = new PlayerView(this);
         ekran.setUseController(false);
-        setContentView(ekran);
-        kanallar = Kanal.oku(this);
-        sira = getIntent().getIntExtra("sira", 0);
+        kok.addView(ekran);
+
+        bekle = new ProgressBar(this);
+        kok.addView(bekle, new FrameLayout.LayoutParams(110, 110, Gravity.CENTER));
+
+        mesaj = new TextView(this);
+        mesaj.setTextColor(Color.WHITE); mesaj.setTextSize(20); mesaj.setGravity(Gravity.CENTER);
+        mesaj.setVisibility(View.GONE);
+        kok.addView(mesaj, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        bilgi = new LinearLayout(this);
+        bilgi.setGravity(Gravity.CENTER_VERTICAL);
+        bilgi.setPadding(48, 28, 48, 28);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{Color.argb(230, 0, 0, 0), Color.TRANSPARENT});
+        bilgi.setBackground(g);
+        no = new TextView(this);
+        no.setTextColor(Color.rgb(255, 80, 100)); no.setTextSize(34); no.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        ad = new TextView(this);
+        ad.setTextColor(Color.WHITE); ad.setTextSize(26); ad.setPadding(28, 0, 0, 0);
+        bilgi.addView(no); bilgi.addView(ad);
+        kok.addView(bilgi, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        setContentView(kok);
     }
 
     protected void onStart() {
         super.onStart();
         oynatici = new ExoPlayer.Builder(this).build();
         oynatici.addListener(new Player.Listener() {
+            public void onPlaybackStateChanged(int s) {
+                bekle.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                if (s == Player.STATE_READY) mesaj.setVisibility(View.GONE);
+            }
             public void onPlayerError(PlaybackException e) {
-                Toast.makeText(PlayerActivity.this, "Kanal açılamadı", Toast.LENGTH_LONG).show();
+                bekle.setVisibility(View.GONE);
+                mesaj.setText("Bu kanal şu an açılmıyor\nYukarı / aşağı ile başka kanala geçebilirsin");
+                mesaj.setVisibility(View.VISIBLE);
             }
         });
         ekran.setPlayer(oynatici);
@@ -40,18 +77,25 @@ public class PlayerActivity extends Activity {
 
     private void ac() {
         Kanal k = kanallar.get(sira);
+        mesaj.setVisibility(View.GONE);
         oynatici.setMediaItem(MediaItem.fromUri(k.url));
         oynatici.prepare();
         oynatici.play();
-        Toast.makeText(this, k.ad, Toast.LENGTH_SHORT).show();
+        no.setText(String.valueOf(sira + 1));
+        ad.setText(k.ad);
+        h.removeCallbacks(gizle);
+        bilgi.setTranslationY(60);
+        bilgi.animate().alpha(1f).translationY(0).setDuration(280).start();
+        h.postDelayed(gizle, 3500);
     }
 
     public boolean dispatchKeyEvent(KeyEvent e) {
         int t = e.getKeyCode();
-        if (t == KeyEvent.KEYCODE_DPAD_UP || t == KeyEvent.KEYCODE_DPAD_DOWN) {
+        boolean yukari = t == KeyEvent.KEYCODE_DPAD_UP || t == KeyEvent.KEYCODE_CHANNEL_UP;
+        boolean asagi = t == KeyEvent.KEYCODE_DPAD_DOWN || t == KeyEvent.KEYCODE_CHANNEL_DOWN;
+        if (yukari || asagi || t == KeyEvent.KEYCODE_DPAD_CENTER || t == KeyEvent.KEYCODE_ENTER) {
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
-                int yon = t == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1;
-                sira = (sira + yon + kanallar.size()) % kanallar.size();
+                if (yukari || asagi) sira = (sira + (yukari ? 1 : -1) + kanallar.size()) % kanallar.size();
                 ac();
             }
             return true;
@@ -61,6 +105,7 @@ public class PlayerActivity extends Activity {
 
     protected void onStop() {
         super.onStop();
+        h.removeCallbacks(gizle);
         oynatici.release();
     }
 }
